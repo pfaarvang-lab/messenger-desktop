@@ -1,6 +1,6 @@
 {
   "name": "messenger-desktop",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Facebook Messenger Desktop App",
   "main": "main.js",
   "scripts": {
@@ -34,7 +34,7 @@
     ]
   },
   "devDependencies": {
-    "electron": "^45.4.1",
+    "electron": "^45.5.0",
     "electron-builder": "^26.18.0"
   }
 }
