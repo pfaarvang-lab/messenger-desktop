@@ -45,7 +45,7 @@ jobs:
           git tag "v$VER"
           git push origin HEAD --tags
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
-          echo "ref=v$VER" >> "$GITHUB_OUTPUT"
+          echo "ref=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
     needs: bump
