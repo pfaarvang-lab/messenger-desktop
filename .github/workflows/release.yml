@@ -50,7 +50,7 @@ jobs:
   build:
     needs: bump
     if: always() && (github.event_name == 'push' || needs.bump.outputs.tag != '')
-    runs-on: macos-latest
+    runs-on: macos-15-intel   # arm64-maskinerne har ofte lange køer; Intel kan også bygge universal
     env:
       TAG: ${{ github.event_name == 'push' && github.ref_name || needs.bump.outputs.tag }}
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
