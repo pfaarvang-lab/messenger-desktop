@@ -11,7 +11,7 @@ Virker på M-chip og Intel, macOS 13+.
 - Egen app i Dock med badge for ulæste beskeder
 - Native macOS-notifikationer – også når vinduet er lukket (skjult)
 - Husker login og vinduesstørrelse
-- Giver besked når der er en ny version
+- Opdaterer sig selv: klik "Opdater nu", så henter, installerer og genstarter den
 
 ## Opdateringer
 En GitHub Action tjekker hver mandag om Electron har en ny version. Hvis ja, bygges

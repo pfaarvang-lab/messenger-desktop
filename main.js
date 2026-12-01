@@ -1,6 +1,9 @@
 const { app, BrowserWindow, session, shell, dialog, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
+const crypto = require('crypto');
+const { execFile } = require('child_process');
 
 let mainWindow = null;
 let isQuitting = false;
@@ -151,7 +154,97 @@ function isNewer(a, b) {
   return false;
 }
 
+function run(cmd, args) {
+  return new Promise((resolve, reject) => {
+    execFile(cmd, args, { maxBuffer: 10 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) reject(new Error(`${cmd} fejlede: ${stderr || err.message}`));
+      else resolve(stdout);
+    });
+  });
+}
+
+// Stien til den kørende Messenger.app (…/Messenger.app/Contents/MacOS/Messenger)
+function currentAppBundle() {
+  const p = path.resolve(process.execPath, '..', '..', '..');
+  return p.endsWith('.app') ? p : null;
+}
+
+let updating = false;
+
+async function downloadAndInstall(asset, version) {
+  const appBundle = currentAppBundle();
+  if (!app.isPackaged || !appBundle) throw new Error('Kører ikke som installeret app');
+  fs.accessSync(path.dirname(appBundle), fs.constants.W_OK); // kan vi skrive i Programmer?
+
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'messenger-update-'));
+  const dmgPath = path.join(work, asset.name);
+  const mountPoint = path.join(work, 'mnt');
+  const staged = path.join(path.dirname(appBundle), '.Messenger-ny.app');
+  const old = path.join(path.dirname(appBundle), '.Messenger-gammel.app');
+  let mounted = false;
+
+  try {
+    // 1) Hent .dmg (appen selv henter → ingen karantæne-advarsel fra macOS)
+    const res = await net.fetch(asset.browser_download_url);
+    if (!res.ok) throw new Error(`Download fejlede (HTTP ${res.status})`);
+    const total = Number(res.headers.get('content-length')) || asset.size || 0;
+    const hash = crypto.createHash('sha256');
+    const out = fs.createWriteStream(dmgPath);
+    const reader = res.body.getReader();
+    let got = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      hash.update(value);
+      if (!out.write(value)) await new Promise((r) => out.once('drain', r));
+      got += value.length;
+      if (total && mainWindow) mainWindow.setProgressBar(got / total);
+    }
+    await new Promise((r, j) => out.end((e) => (e ? j(e) : r())));
+    mainWindow?.setProgressBar(2); // ubestemt fremdrift under installation
+
+    // 2) Tjek at filen er hel (GitHub oplyser SHA-256 for udgivelsesfiler)
+    if (asset.digest && asset.digest.startsWith('sha256:')) {
+      if (hash.digest('hex') !== asset.digest.slice(7)) throw new Error('Den hentede fil er beskadiget (checksum passer ikke)');
+    }
+
+    // 3) Montér, kopiér og tjek signaturen
+    fs.mkdirSync(mountPoint);
+    await run('/usr/bin/hdiutil', ['attach', dmgPath, '-nobrowse', '-noautoopen', '-readonly', '-mountpoint', mountPoint]);
+    mounted = true;
+    const newApp = path.join(mountPoint, 'Messenger.app');
+    if (!fs.existsSync(newApp)) throw new Error('Messenger.app findes ikke i opdateringen');
+    fs.rmSync(staged, { recursive: true, force: true });
+    await run('/usr/bin/ditto', [newApp, staged]);
+    await run('/usr/bin/codesign', ['--verify', '--deep', '--strict', staged]);
+    const info = await run('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw', path.join(staged, 'Contents', 'Info.plist')]);
+    if (info.trim() !== 'com.messenger.desktop') throw new Error('Opdateringen er ikke Messenger-appen');
+
+    // 4) Byt den gamle version ud med den nye
+    fs.rmSync(old, { recursive: true, force: true });
+    fs.renameSync(appBundle, old);
+    try {
+      fs.renameSync(staged, appBundle);
+    } catch (e) {
+      fs.renameSync(old, appBundle); // rul tilbage
+      throw e;
+    }
+    // Den gamle version slettes af den nye ved næste start (den kører stadig nu)
+  } finally {
+    if (mounted) await run('/usr/bin/hdiutil', ['detach', mountPoint, '-force']).catch(() => {});
+    fs.rmSync(work, { recursive: true, force: true });
+    fs.rmSync(staged, { recursive: true, force: true });
+    mainWindow?.setProgressBar(-1);
+  }
+
+  // 5) Genstart i den nye version
+  isQuitting = true;
+  app.relaunch();
+  app.exit(0);
+}
+
 async function checkForUpdates() {
+  if (updating) return;
   try {
     const res = await net.fetch(`https://api.github.com/repos/${UPDATE_REPO}/releases/latest`, {
       headers: { Accept: 'application/vnd.github+json' },
@@ -164,15 +257,31 @@ async function checkForUpdates() {
     const dmg = (rel.assets || []).find((a) => a.name.endsWith('.dmg'));
     const { response } = await dialog.showMessageBox({
       type: 'info',
-      buttons: ['Hent opdatering', 'Senere'],
+      buttons: ['Opdater nu', 'Senere'],
       defaultId: 0,
       cancelId: 1,
       message: `Ny version af Messenger: ${latest}`,
       detail:
         `Du har version ${app.getVersion()}. Den nye version indeholder sikkerhedsopdateringer.\n\n` +
-        'Klik "Hent opdatering", åbn den hentede .dmg-fil og træk Messenger over i Programmer (vælg Erstat).',
+        'Klik "Opdater nu" – Messenger henter og installerer selv opdateringen og genstarter. Det tager 1-2 minutter.',
     });
-    if (response === 0) shell.openExternal(dmg ? dmg.browser_download_url : rel.html_url);
+    if (response !== 0) return;
+    if (!dmg) { shell.openExternal(rel.html_url); return; }
+    updating = true;
+    try {
+      await downloadAndInstall(dmg, latest);
+    } catch (err) {
+      updating = false;
+      const { response: r2 } = await dialog.showMessageBox({
+        type: 'warning',
+        buttons: ['Hent manuelt', 'Luk'],
+        defaultId: 0,
+        cancelId: 1,
+        message: 'Opdateringen kunne ikke installeres automatisk',
+        detail: `${err.message}\n\nDu kan hente den nye version manuelt og trække den over i Programmer.`,
+      });
+      if (r2 === 0) shell.openExternal(dmg.browser_download_url);
+    }
   } catch {
     // Ingen forbindelse e.l. – prøv igen senere
   }
@@ -182,6 +291,12 @@ async function checkForUpdates() {
 app.on('before-quit', () => { isQuitting = true; });
 
 app.whenReady().then(() => {
+  // Ryd op efter en automatisk opdatering
+  const bundle = currentAppBundle();
+  if (app.isPackaged && bundle) {
+    fs.rm(path.join(path.dirname(bundle), '.Messenger-gammel.app'), { recursive: true, force: true }, () => {});
+  }
+
   // Tilladelser kun for messenger.com – ingen automatisk lokation
   const allowed = ['notifications', 'media', 'mediaKeySystem', 'fullscreen', 'clipboard-sanitized-write'];
   session.fromPartition('persist:messenger').setPermissionRequestHandler(

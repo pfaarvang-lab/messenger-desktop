@@ -21,6 +21,10 @@ Hvis Macen i stedet siger at appen er "beskadiget", så åbn Terminal og kør:
   xattr -cr /Applications/Messenger.app
 og åbn appen igen.
 
+OPDATERINGER
+- Når der kommer en ny version, spørger Messenger selv. Klik "Opdater nu",
+  så installerer den sig selv og genstarter – uden advarsler.
+
 BRUG
 - Log ind med din Facebook/Messenger-konto første gang – login sendes
   direkte til Facebook.
